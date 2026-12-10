@@ -3634,6 +3634,7 @@
         Logger.log(`[Notification] ${e.message}`, "debug");
       }
 
+      let autoClaimFailed = false;
       if (RUNTIME.autoClaim) {
         try {
           await sleep(rnd(2500, 6000));
@@ -3655,7 +3656,9 @@
             setTimeout(() => Logger.removeTask(q.id), 2000);
             return;
           }
+          autoClaimFailed = true;
         } catch (e) {
+          autoClaimFailed = true;
           const needsCaptcha = e?.body?.captcha_key || e?.body?.captcha_sitekey;
           if (needsCaptcha) {
             Logger.log(
@@ -3679,7 +3682,16 @@
         status: "COMPLETED",
         claimable: true,
         questId: q.id,
+        ...(autoClaimFailed ? { claimState: "FAILED" } : {}),
       });
+      if (autoClaimFailed) {
+        setTimeout(() => {
+          const current = Logger.tasks.get(q.id);
+          if (current && current.claimState === "FAILED") {
+            Logger.updateTask(q.id, { ...current, claimState: null });
+          }
+        }, 2000);
+      }
     },
   };
 

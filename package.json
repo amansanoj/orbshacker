@@ -1,0 +1,12 @@
+{
+  "name": "orbshacker",
+  "version": "1.0.0",
+  "description": "In-client Discord Quest automation script and local relay utilities.",
+  "private": true,
+  "scripts": {
+    "test": "bun test",
+    "relay": "bun tools/orion-relay.mjs",
+    "devtools": "python3 enable_devtools.py"
+  },
+  "license": "MIT"
+}

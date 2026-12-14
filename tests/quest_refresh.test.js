@@ -68,19 +68,8 @@ function createHarness(
   { skipped = [], outcomes = [] } = {},
 ) {
   let quests = [...initialQuests];
-  const panel = new MockElement("details");
-  panel.hidden = true;
-  const heading = new MockElement("summary");
-  const list = new MockElement("ul");
-  const meta = new MockElement("div");
   const refreshButton = new MockElement("button");
-  const elements = new Map([
-    ["orion-availability", panel],
-    ["orion-availability-title", heading],
-    ["orion-availability-list", list],
-    ["orion-availability-meta", meta],
-    ["orion-refresh", refreshButton],
-  ]);
+  const elements = new Map([["orion-refresh", refreshButton]]);
   const document = {
     getElementById: (id) => elements.get(id) ?? null,
     createElement: (tag) => new MockElement(tag),
@@ -91,6 +80,8 @@ function createHarness(
   let renderCalls = 0;
   const Logger = {
     tasks,
+    emptyMessage: "",
+    _refreshPicker: null,
     logsOpen: false,
     log: (message) => logs.push(message),
     render: () => renderCalls++,
@@ -136,14 +127,11 @@ function createHarness(
       quests = [...value];
     },
     addQuest: (q) => quests.push(q),
-    panel,
-    heading,
-    list,
-    meta,
     refreshButton,
     tasks,
     logs,
     Logger,
+    Tasks,
     RUNTIME,
     get timerCallback() {
       return timerCallback;
@@ -158,18 +146,11 @@ function createHarness(
   };
 }
 
-function rows(harness) {
-  return harness.list.children
-    .filter(
-      (row) => row.tagName === "li" && row.className !== "availability-empty",
-    )
-    .map((row) => ({
-      name: row.children[0]?.textContent,
-      status: row.children[1]?.textContent,
-    }));
-}
-
-test("manual refresh executes callback, shows failed incomplete quests, and preserves active cards", () => {
+test("manual refresh resets failed quests and preserves active tasks and completed outcomes", () => {
+  assert.equal(script.includes("orion-availability"), false);
+  assert.equal(script.includes("manual completion required"), false);
+  assert.equal(script.includes("Manual completion required"), false);
+  assert.equal(script.includes("Ready in local snapshot"), false);
   const quests = [
     makeQuest("winds", { name: "Where Winds Meet Anniversary" }),
     makeQuest("marathon", { name: "Marathon Open Play Week" }),
@@ -190,6 +171,8 @@ test("manual refresh executes callback, shows failed incomplete quests, and pres
       ["winds", { status: "RUNNING", cur: 50, max: 100 }],
       ["marathon", { status: "RUNNING", cur: 30, max: 100 }],
       ["osrs", { status: "CLAIMED", done: true, cur: 100, max: 100 }],
+      ["werwulf", { status: "FAILED", failed: true, cur: 0, max: 1 }],
+      ["dune", { status: "FAILED", failed: true, cur: 0, max: 1 }],
     ],
     {
       skipped: ["werwulf", "dune"],
@@ -202,28 +185,29 @@ test("manual refresh executes callback, shows failed incomplete quests, and pres
   );
 
   assert.doesNotThrow(() => h.refreshButton.fire("click"));
-  assert.equal(h.panel.hidden, false);
-  assert.equal(h.panel.open, true);
-  assert.equal(h.heading.textContent, "Available quests (2)");
-  assert.deepEqual(rows(h), [
-    { name: "Werwulf", status: "Failed · manual completion required" },
-    { name: "Dune: Part Three", status: "Failed · manual completion required" },
-  ]);
+  assert.equal(h.Tasks.skipped.has("werwulf"), false);
+  assert.equal(h.Tasks.skipped.has("dune"), false);
+  assert.equal(h.Tasks.outcomes.has("werwulf"), false);
+  assert.equal(h.Tasks.outcomes.has("dune"), false);
+  assert.equal(h.Tasks.outcomes.get("osrs"), "completed");
+  assert.equal(h.tasks.has("werwulf"), false);
+  assert.equal(h.tasks.has("dune"), false);
   assert.equal(h.tasks.get("winds").cur, 50);
   assert.equal(h.tasks.get("marathon").cur, 30);
-  assert.equal(h.renderCalls, 0);
-  assert.equal(h.logs.length, 1);
+  assert.equal(h.logs.length, 2);
   assert.match(h.logs[0], /No server request/);
+  assert.match(h.logs[1], /Reset 2 failed quests/);
 });
 
-test("repeated manual refresh is idempotent and works with console open or closed", () => {
+test("manual refresh invokes _refreshPicker when picker is open and works with console open or closed", () => {
   const h = createHarness([makeQuest("one", { name: "Incomplete" })]);
+  let pickerRefreshes = 0;
+  h.Logger._refreshPicker = () => pickerRefreshes++;
   for (const open of [false, true, false]) {
     h.Logger.logsOpen = open;
     assert.doesNotThrow(() => h.refreshButton.fire("click"));
-    assert.equal(rows(h).length, 1);
-    assert.equal(h.heading.textContent, "Available quests (1)");
   }
+  assert.equal(pickerRefreshes, 3);
   assert.equal(h.logs.length, 3);
 });
 
@@ -234,31 +218,29 @@ test("automatic callback keeps four-hour cadence and announces only newly eligib
   h.logs.length = 0;
   h.addQuest(makeQuest("new", { name: "New quest" }));
   assert.doesNotThrow(() => h.timerCallback());
-  assert.equal(h.panel.open, true);
-  assert.equal(h.heading.textContent, "Available quests (2)");
-  assert.deepEqual(
-    rows(h).map((row) => row.name),
-    ["Known quest", "New quest"],
-  );
   assert.equal(h.logs.length, 1);
   assert.match(h.logs[0], /1 newly available quest/);
   assert.doesNotThrow(() => h.timerCallback());
   assert.equal(h.logs.length, 1);
 });
 
-test("empty store and missing quest metadata render graceful fallback states", () => {
+test("empty store renders graceful fallback message in Logger.emptyMessage", () => {
   const empty = createHarness([]);
   assert.doesNotThrow(() => empty.refreshButton.fire("click"));
   assert.equal(
-    empty.list.children[0].textContent,
+    empty.Logger.emptyMessage,
     "Quest list is empty in this local snapshot.",
   );
+  assert.equal(empty.renderCalls, 1);
 
-  const missing = createHarness([makeQuest("fallback-id", { name: null })]);
-  assert.doesNotThrow(() => missing.refreshButton.fire("click"));
-  assert.deepEqual(rows(missing), [
-    { name: "fallback-id", status: "Available" },
+  const noEligible = createHarness([
+    makeQuest("done", { completedAt: "2026-12-09T08:00:00Z" }),
   ]);
+  assert.doesNotThrow(() => noEligible.refreshButton.fire("click"));
+  assert.equal(
+    noEligible.Logger.emptyMessage,
+    "No eligible quests. Click Refresh to check again.",
+  );
 });
 
 test("cleanup clears automatic timer and removes the manual listener", () => {

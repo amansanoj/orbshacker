@@ -434,6 +434,8 @@
   const Logger = {
     root: null,
     tasks: new Map(),
+    emptyMessage: "",
+    _refreshPicker: null,
     tickerId: null,
     _hotkey: null,
     logsOpen: false,
@@ -1117,69 +1119,6 @@
                     font-size: 13px;
                 }
 
-                /* Compact read-only snapshot, styled as a native Orion section. */
-                #orion-availability {
-                    flex: 0 0 auto;
-                    border-top: 1px solid var(--orion-border);
-                    padding: 7px 12px 8px;
-                    color: var(--orion-text-normal);
-                }
-                #orion-availability[hidden] { display: none; }
-                #orion-availability summary {
-                    cursor: pointer;
-                    color: var(--orion-header-primary);
-                    font-size: 12px;
-                    font-weight: 600;
-                    line-height: 18px;
-                }
-                #orion-availability summary:focus-visible {
-                    outline: 2px solid var(--orion-brand);
-                    outline-offset: 2px;
-                    border-radius: 2px;
-                }
-                #orion-availability-meta {
-                    color: var(--orion-text-muted);
-                    font-size: 11px;
-                    margin: 2px 0 4px;
-                }
-                #orion-availability-list {
-                    max-height: 160px;
-                    overflow-y: auto;
-                    margin: 0;
-                    padding: 0;
-                    list-style: none;
-                }
-                #orion-availability-list li {
-                    display: flex;
-                    flex-wrap: wrap;
-                    align-items: baseline;
-                    justify-content: space-between;
-                    column-gap: 12px;
-                    row-gap: 2px;
-                    padding: 4px 0;
-                    border-bottom: 1px solid var(--orion-border);
-                    overflow-wrap: anywhere;
-                }
-                #orion-availability-list li:last-child { border-bottom: 0; }
-                #orion-availability-list .availability-name {
-                    min-width: 0;
-                    overflow-wrap: anywhere;
-                }
-                #orion-availability-list .availability-status {
-                    flex: 0 1 auto;
-                    color: var(--orion-text-muted);
-                    font-size: 11px;
-                    overflow-wrap: anywhere;
-                }
-                #orion-availability-list .availability-status.manual {
-                    color: var(--orion-yellow);
-                }
-                #orion-availability-list .availability-empty {
-                    color: var(--orion-text-muted);
-                    font-size: 12px;
-                    padding: 6px 0 2px;
-                }
-
                 /* Console Output */
                 #orion-logs-wrap {
                     flex: 0 0 auto;
@@ -1441,11 +1380,6 @@
                     </div>
                 </div>
                 <div id="orion-body"><div class="empty-state">Initializing...</div></div>
-                <details id="orion-availability" hidden>
-                    <summary id="orion-availability-title">Available quests</summary>
-                    <div id="orion-availability-meta" aria-live="polite"></div>
-                    <ul id="orion-availability-list" aria-label="Locally available quests"></ul>
-                </details>
                 <div id="orion-logs-wrap" style="display: none;">
                     <div id="orion-logs-head">
                         <span>Console</span>
@@ -1816,8 +1750,10 @@
       if (document.getElementById("orion-picker-form")) return;
       const body = document.getElementById("orion-body");
       if (!body) return;
-      if (!this.tasks.size)
-        return (body.innerHTML = `<div class="empty-state">Waiting for tasks...</div>`);
+      if (!this.tasks.size) {
+        const emptyText = this.emptyMessage || "Waiting for tasks...";
+        return (body.innerHTML = `<div class="empty-state">${esc(emptyText)}</div>`);
+      }
 
       const sorted = [...this.tasks.entries()].sort((a, b) => {
         const ta = a[1],
@@ -1866,12 +1802,12 @@
                     : t.status === "PENDING"
                       ? "Pending"
                       : t.status === "FAILED"
-                        ? "Failed · manual completion required"
+                        ? "Failed"
                         : t.status;
           let progressLabel = t.pending
             ? "Waiting in queue"
             : t.failed
-              ? "Manual completion required"
+              ? t.failReason || "Run tools/orion-relay.mjs"
               : "Progress";
           const unit = t.type === "ACHIEVEMENT" ? "" : "s";
 
@@ -1907,8 +1843,8 @@
           if (!t.done) {
             taskMetaHtml = `
                     <div class="task-meta">
-                        <span>${progressLabel}</span>
-                        ${actionBtn ? "" : `<span class="progress-text">${Math.min(Math.floor(t.cur), t.max)} / ${t.max}${unit} (${Math.floor(pctNum)}%)</span>`}
+                        <span>${esc(progressLabel)}</span>
+                        ${actionBtn || t.failed ? "" : `<span class="progress-text">${Math.min(Math.floor(t.cur), t.max)} / ${t.max}${unit} (${Math.floor(pctNum)}%)</span>`}
                     </div>`;
           }
 
@@ -1939,6 +1875,7 @@
         const logsWrap = document.getElementById("orion-logs-wrap");
 
         const closePicker = (data) => {
+          this._refreshPicker = null;
           if (logsWrap)
             logsWrap.style.display = this.logsOpen ? "flex" : "none";
           if (body) {
@@ -1947,6 +1884,16 @@
           }
           resolve(data);
         };
+        this._refreshPicker = () =>
+          closePicker({
+            refresh: true,
+            selectedQuests: new Set(),
+            autoEnroll: RUNTIME.autoEnroll,
+            autoClaim: RUNTIME.autoClaim,
+            playSound: RUNTIME.playSound,
+            randomDelay: RUNTIME.randomDelay,
+            parallelGames: RUNTIME.parallelGames,
+          });
 
         if (!body)
           return closePicker({
@@ -2723,17 +2670,18 @@
 
     failTask(q, t, reason) {
       const currentProgress = Logger.tasks.get(q.id)?.cur ?? 0;
+      const failReason = reason || "Run tools/orion-relay.mjs";
       Logger.updateTask(q.id, {
         name: t.name,
         type: t.type,
         cur: currentProgress,
         max: t.target,
         status: "FAILED",
+        failReason,
       });
-      Logger.log(`[Task] Aborted "${t.name}": ${reason}`, "err");
+      Logger.log(`[Task] Aborted "${t.name}": ${failReason}`, "err");
       Tasks.skipped.add(q.id);
       recordOutcome(Tasks.outcomes, q.id, "failed");
-      setTimeout(() => Logger.removeTask(q.id), 2000);
     },
 
     async VIDEO(q, t, s) {
@@ -3509,13 +3457,13 @@
       if (bypass.ok) return Tasks.finish(q, t);
 
       Logger.log(
-        `[Task] Skipping "${t.name}". No auto-completion path worked (heartbeat rejected, bypass blocked). Likely age-gated/delisted on your account.`,
+        `[Task] Skipping "${t.name}". Run tools/orion-relay.mjs to auto-complete this quest.`,
         "warn",
       );
       return Tasks.failTask(
         q,
         t,
-        bypass.reason ?? "no auto-completion path worked",
+        bypass.reason ?? "Run tools/orion-relay.mjs",
       );
     },
 
@@ -4067,23 +4015,22 @@
       }
       return eligible;
     };
-    const getQuestName = (q) => {
-      const name = q?.config?.messages?.questName;
-      return typeof name === "string" && name.trim()
-        ? name.trim()
-        : String(q?.id ?? "Quest details unavailable");
+    const resetFailedQuests = () => {
+      let resetCount = 0;
+      for (const [id, outcome] of [...Tasks.outcomes.entries()]) {
+        if (outcome === "failed") {
+          Tasks.outcomes.delete(id);
+          Tasks.skipped.delete(id);
+          resetCount++;
+        }
+      }
+      for (const [id, task] of [...Logger.tasks.entries()]) {
+        if (task?.failed || task?.status === "FAILED") {
+          Logger.tasks.delete(id);
+        }
+      }
+      return resetCount;
     };
-    const listUnrepresentedQuests = (eligible, taskIds) => {
-      const represented = new Set([...taskIds].map((id) => String(id)));
-      return eligible.filter((q) => !represented.has(String(q.id)));
-    };
-    const getAvailabilityStatus = (q, task, skipped, outcome) =>
-      skipped.has(q.id) ||
-      outcome === "failed" ||
-      task?.failed ||
-      task?.status === "FAILED"
-        ? "Failed · manual completion required"
-        : "Available";
     const initialEntries = getQuests();
     const initialEligible = readEligibleQuests(
       initialEntries,
@@ -4095,62 +4042,8 @@
     let knownQuestIds = new Set(initialEligible.map((q) => String(q.id)));
 
     const refreshButton = document.getElementById("orion-refresh");
-    const renderAvailability = (entries, eligible, reveal) => {
-      const panel = document.getElementById("orion-availability");
-      const heading = document.getElementById("orion-availability-title");
-      const list = document.getElementById("orion-availability-list");
-      const meta = document.getElementById("orion-availability-meta");
-      if (!panel || !heading || !list || !meta) return;
-      if (reveal) {
-        panel.hidden = false;
-        panel.open = true;
-      }
-      if (panel.hidden) return;
-
-      const visible = listUnrepresentedQuests(eligible, Logger.tasks.keys());
-      const activeCount = eligible.length - visible.length;
-      heading.textContent = "Available quests (" + visible.length + ")";
-      const refreshedAt = new Date().toLocaleString([], {
-        dateStyle: "medium",
-        timeStyle: "short",
-      });
-      meta.textContent =
-        "Local snapshot · " +
-        refreshedAt +
-        (activeCount ? " · " + activeCount + " shown above" : "");
-
-      const fragment = document.createDocumentFragment();
-      for (const q of visible) {
-        const row = document.createElement("li");
-        const title = document.createElement("span");
-        title.className = "availability-name";
-        title.textContent = getQuestName(q);
-        const status = document.createElement("span");
-        status.className = "availability-status";
-        const task = Logger.tasks.get(q.id);
-        status.textContent = getAvailabilityStatus(
-          q,
-          task,
-          Tasks.skipped,
-          Tasks.outcomes.get(q.id),
-        );
-        if (status.textContent.startsWith("Failed"))
-          status.classList.add("manual");
-        row.append(title, status);
-        fragment.append(row);
-      }
-      if (!visible.length) {
-        const empty = document.createElement("li");
-        empty.className = "availability-empty";
-        empty.textContent = !entries.length
-          ? "Quest list is empty in this local snapshot."
-          : !eligible.length
-            ? "No eligible quests in this local snapshot."
-            : "All eligible quests are already shown above.";
-        fragment.append(empty);
-      }
-      list.replaceChildren(fragment);
-    };
+    let onManualRefresh = null;
+    let onNewQuestsAvailable = null;
     const checkForNewQuests = (manual = false) => {
       if (!RUNTIME.running) return;
       const entries = getQuests();
@@ -4165,8 +4058,12 @@
       const fresh = eligible.filter((q) => !knownQuestIds.has(String(q.id)));
       knownQuestIds = new Set(eligible.map((q) => String(q.id)));
 
-      // Rebuild only the snapshot panel. Logger.render() owns task cards and cannot overwrite it.
-      renderAvailability(entries, eligible, manual || fresh.length > 0);
+      Logger.emptyMessage = !entries.length
+        ? "Quest list is empty in this local snapshot."
+        : !eligible.length
+          ? "No eligible quests. Click Refresh to check again."
+          : "";
+      if (!Logger.tasks.size) Logger.render();
       if (manual) {
         const detail = !entries.length
           ? "local snapshot is empty"
@@ -4194,9 +4091,21 @@
             " in the local snapshot.",
           "info",
         );
+        onNewQuestsAvailable?.();
       }
     };
-    const manualRefresh = () => checkForNewQuests(true);
+    const manualRefresh = () => {
+      const resetCount = resetFailedQuests();
+      checkForNewQuests(true);
+      if (resetCount > 0) {
+        Logger.log(
+          `[Refresh] Reset ${resetCount} failed quest${resetCount === 1 ? "" : "s"} for retry.`,
+          "info",
+        );
+      }
+      if (Logger._refreshPicker) Logger._refreshPicker();
+      else onManualRefresh?.();
+    };
     refreshButton?.addEventListener("click", manualRefresh);
     const refreshTimer = setInterval(
       () => checkForNewQuests(false),
@@ -4208,69 +4117,110 @@
     });
 
     const allQuests = getQuests();
-    let quests = allQuests.filter(
-      (q) =>
-        !q.userStatus?.completedAt &&
-        notExpired(q) &&
-        q.id !== CONST.ID &&
-        !Tasks.skipped.has(q.id),
-    );
-
-    if (!quests.length) {
-      if (!allQuests.length) {
-        Logger.log(
-          "[System] Discord has not given this client a quest list. Reload Discord (Ctrl+R) and paste again.",
-          "err",
-        );
-      } else {
-        Logger.log("[System] All available quests are completed!", "success");
+    let wakeIdle = null;
+    const triggerWakeup = () => {
+      if (wakeIdle) {
+        const resolve = wakeIdle;
+        wakeIdle = null;
+        resolve();
       }
-      return Logger.shutdown();
-    }
+    };
+    const waitForWakeup = () =>
+      new Promise((resolve) => {
+        if (!RUNTIME.running) return resolve();
+        wakeIdle = resolve;
+      });
+    onManualRefresh = triggerWakeup;
+    onNewQuestsAvailable = triggerWakeup;
+    RUNTIME.cleanups.add(triggerWakeup);
 
-    const pickerResult = await Logger.showQuestPicker(quests);
-    if (!RUNTIME.running) return;
-
-    RUNTIME.autoEnroll = pickerResult.autoEnroll;
-    RUNTIME.autoClaim = pickerResult.autoClaim;
-    RUNTIME.playSound = pickerResult.playSound;
-    RUNTIME.randomDelay = pickerResult.randomDelay;
-    RUNTIME.parallelGames = pickerResult.parallelGames;
-
-    if (pickerResult.selectedQuests.size === 0) {
-      Logger.log("[System] No quests selected. Shutting down.", "info");
-      return Logger.shutdown();
-    }
-
-    let loopCount = 1;
-
+    let firstLoop = true;
     while (RUNTIME.running) {
-      try {
-        Logger.log(`[Cycle] Starting loop #${loopCount}...`, "info");
+      const cycleAllQuests = firstLoop ? allQuests : getQuests();
+      firstLoop = false;
+      let quests = cycleAllQuests.filter(
+        (q) =>
+          !q.userStatus?.completedAt &&
+          notExpired(q) &&
+          q.id !== CONST.ID &&
+          !Tasks.skipped.has(q.id),
+      );
 
-        const suspendedUntil = questAccessSuspendedUntil();
-        if (suspendedUntil) {
-          const when =
-            suspendedUntil.getTime() === 0
-              ? "for now"
-              : `until ${suspendedUntil.toLocaleString()}`;
+      if (!quests.length) {
+        if (!cycleAllQuests.length) {
           Logger.log(
-            `[System] Discord has suspended quest access on this account ${when}. Its own client refuses to start a quest in this state, so Orion stops too.`,
+            "[System] Discord has not given this client a quest list. Reload Discord (Ctrl+R) or click Refresh.",
             "err",
           );
-          break;
-        }
-
-        const blockedUntil = enrollmentBlockedUntil();
-        if (blockedUntil) {
+          Logger.emptyMessage =
+            "Quest list is empty. Reload Discord or click Refresh.";
+        } else {
           Logger.log(
-            `[System] Discord has blocked quest enrollment on this account until ${blockedUntil.toLocaleString()}. Stopping instead of retrying.`,
-            "err",
+            "[System] All available quests are completed! Click Refresh to check for new quests.",
+            "success",
           );
-          break;
+          Logger.emptyMessage =
+            "All available quests are completed! Click Refresh to check for new quests.";
         }
+        Logger.render();
+        await waitForWakeup();
+        continue;
+      }
 
-        quests = getQuests();
+      const pickerResult = await Logger.showQuestPicker(quests);
+      if (!RUNTIME.running) return;
+      if (pickerResult.refresh) continue;
+
+      RUNTIME.autoEnroll = pickerResult.autoEnroll;
+      RUNTIME.autoClaim = pickerResult.autoClaim;
+      RUNTIME.playSound = pickerResult.playSound;
+      RUNTIME.randomDelay = pickerResult.randomDelay;
+      RUNTIME.parallelGames = pickerResult.parallelGames;
+
+      if (pickerResult.selectedQuests.size === 0) {
+        Logger.log(
+          "[System] No quests selected. Click Refresh to open the quest picker again.",
+          "info",
+        );
+        Logger.emptyMessage =
+          "No quests selected. Click Refresh to open the quest picker.";
+        Logger.render();
+        await waitForWakeup();
+        continue;
+      }
+
+      let loopCount = 1;
+      let suspendedOrBlocked = false;
+
+      while (RUNTIME.running) {
+        try {
+          Logger.log(`[Cycle] Starting loop #${loopCount}...`, "info");
+
+          const suspendedUntil = questAccessSuspendedUntil();
+          if (suspendedUntil) {
+            const when =
+              suspendedUntil.getTime() === 0
+                ? "for now"
+                : `until ${suspendedUntil.toLocaleString()}`;
+            Logger.log(
+              `[System] Discord has suspended quest access on this account ${when}. Its own client refuses to start a quest in this state, so Orion stops too.`,
+              "err",
+            );
+            suspendedOrBlocked = true;
+            break;
+          }
+
+          const blockedUntil = enrollmentBlockedUntil();
+          if (blockedUntil) {
+            Logger.log(
+              `[System] Discord has blocked quest enrollment on this account until ${blockedUntil.toLocaleString()}. Stopping instead of retrying.`,
+              "err",
+            );
+            suspendedOrBlocked = true;
+            break;
+          }
+
+          quests = getQuests();
 
         const active = quests.filter(
           (q) =>
@@ -4472,15 +4422,22 @@
       }
     }
 
-    const hasUnclaimed = [...Logger.tasks.values()].some(
-      (t) => t.claimable && !t.removing,
-    );
-    if (hasUnclaimed) {
+      if (!RUNTIME.running || suspendedOrBlocked) break;
+
+      Logger.emptyMessage =
+        "All available quests are completed! Click Refresh to check for new quests.";
+      Logger.render();
+
+      const hasUnclaimed = [...Logger.tasks.values()].some(
+        (t) => t.claimable && !t.removing,
+      );
       Logger.log(
-        "[System] Quest cycle finished. Claim your rewards above, then click Stop.",
+        hasUnclaimed
+          ? "[System] Quest cycle finished. Claim your rewards above, or click Refresh to check for new quests."
+          : "[System] Nothing left to run. Click Refresh to check for new quests or retry failed ones.",
         "info",
       );
-      return;
+      await waitForWakeup();
     }
 
     Logger.shutdown();

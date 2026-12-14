@@ -1,14 +1,18 @@
 # Project Context – Discord Quest Completer
 
 ## Layout & Components
+
 - [`quest_script.js`](../quest_script.js): Standalone console script running inside Discord's developer console (or via Vencord / Tampermonkey).
 - [`enable_devtools.py`](../enable_devtools.py): Multi-platform utility to find and update Discord's `settings.json` to enable DevTools access across Windows, macOS, and Linux.
+- [`package.json`](../package.json): Bun scripts (`test`, `relay`, `devtools`) and project metadata.
 - [`tools/orion-relay.mjs`](../tools/orion-relay.mjs): Lightweight localhost proxy to bypass Discord's CSP for `ACHIEVEMENT_IN_ACTIVITY` quests.
+- [`tests/quest_refresh.test.js`](../tests/quest_refresh.test.js): Unit tests for quest availability refresh and store handling.
 - [`README.md`](../README.md): Quick start guide, feature matrix, and platform instructions for Windows and macOS.
 - [`CONTRIBUTING.md`](../CONTRIBUTING.md): Contribution guidelines and architecture standards.
 - [`LICENSE.md`](../LICENSE.md): MIT License.
 
 ## Key Features & Execution Model
+
 - **Cross-Platform**: Seamless support for macOS and Windows.
 - **Parallel Game Quests**: Executes multiple game quests simultaneously in parallel (default 15 concurrent, uncapped), drastically reducing total wait time.
 - **In-Memory Store Patching**: Patches Discord's `RunningGameStore` in memory to safely trigger Discord's native heartbeat engine without writing fake `.exe` files to disk.

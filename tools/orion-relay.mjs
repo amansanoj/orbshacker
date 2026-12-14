@@ -39,12 +39,16 @@ const server = http.createServer(async (req, res) => {
     try {
       const { url, headers = {}, body } = JSON.parse(raw);
       const target = new URL(url);
-      if (target.protocol !== "https:" || !target.hostname.endsWith(".discordsays.com")) {
+      if (
+        target.protocol !== "https:" ||
+        !target.hostname.endsWith(".discordsays.com")
+      ) {
         res.writeHead(400, { "Content-Type": "text/plain" });
         return res.end("Blocked target host");
       }
 
-      const questId = headers["X-Discord-Quest-ID"] || headers["x-discord-quest-id"];
+      const questId =
+        headers["X-Discord-Quest-ID"] || headers["x-discord-quest-id"];
       let forwardBody = body;
       if (questId && typeof body === "string") {
         try {
@@ -65,11 +69,13 @@ const server = http.createServer(async (req, res) => {
       const text = await upstream.text();
 
       res.writeHead(200, { "Content-Type": "application/json" });
-      return res.end(JSON.stringify({
-        ok: upstream.ok,
-        status: upstream.status,
-        body: text,
-      }));
+      return res.end(
+        JSON.stringify({
+          ok: upstream.ok,
+          status: upstream.status,
+          body: text,
+        }),
+      );
     } catch (err) {
       res.writeHead(502, { "Content-Type": "text/plain" });
       return res.end(String(err?.message || err));
